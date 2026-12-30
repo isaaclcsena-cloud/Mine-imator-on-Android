@@ -1,0 +1,263 @@
+diff --git a/CppProject/AppHandler.cpp b/CppProject/AppHandler.cpp
+index 2f59aa1..c1eba6a 100644
+--- a/CppProject/AppHandler.cpp
++++ b/CppProject/AppHandler.cpp
+@@ -21,6 +21,9 @@
+ #include <QStyle>
+ #include <QTimer>
+ #include <QStandardPaths>
++#ifdef OS_ANDROID
++#include "AndroidFiles.hpp"
++#endif
+ 
+ #ifdef OS_WINDOWS
+ #define USE_GPU 1
+@@ -65,7 +68,11 @@ namespace CppProject
+ 			file_delete_lib(log_file);
+ 
+ 		#if RELEASE_MODE
++			#ifdef OS_ANDROID
++			gmlGlobal::working_directory = InstallAndroidData();
++#else
+ 			gmlGlobal::working_directory = QCoreApplication::applicationDirPath() + "/";
++#endif
+ 		#else
+ 			gmlGlobal::working_directory = QDir::currentPath() + "/";
+ 			DEBUG("Debug mode enabled");
+@@ -299,6 +306,10 @@ namespace CppProject
+ 
+ 			currentWindow = win;
+ 
++			#ifdef OS_ANDROID
++			win->touch.tick(win);
++#endif
++
+ 			// Set mouse to widget window
+ 			if (mouseWindow == win)
+ 			{
+diff --git a/CppProject/AppWindow.cpp b/CppProject/AppWindow.cpp
+index 122b2e9..df7ef8c 100644
+--- a/CppProject/AppWindow.cpp
++++ b/CppProject/AppWindow.cpp
+@@ -12,7 +12,7 @@
+ 
+ namespace CppProject
+ {
+-#if !OS_MAC
++#if !OS_MAC && !defined(OS_ANDROID)
+ 	BoolType AppWindow::mouseEnableLock = true;
+ #else
+ 	BoolType AppWindow::mouseEnableLock = false;
+@@ -20,6 +20,9 @@ namespace CppProject
+ 
+ 	AppWindow::AppWindow(IntType id) : id(id)
+ 	{
++	#ifdef OS_ANDROID
++		setAttribute(Qt::WA_AcceptTouchEvents);
++	#endif
+ 	#if API_OPENGL
+ 		glWidget = new GLWidget;
+ 		QMainWindow::setCentralWidget(glWidget);
+@@ -165,6 +168,10 @@ namespace CppProject
+ 
+ 	bool AppWindow::event(QEvent* event)
+ 	{
++	#ifdef OS_ANDROID
++		if (touch.handle(this, event))
++			return true;
++	#endif
+ 		if (event->type() == QEvent::WindowDeactivate && !closing)
+ 		{
+ 			// Clear keys
+diff --git a/CppProject/AppWindow.hpp b/CppProject/AppWindow.hpp
+index de7dc6a..c44f8e4 100644
+--- a/CppProject/AppWindow.hpp
++++ b/CppProject/AppWindow.hpp
+@@ -7,6 +7,9 @@
+ #include <QLineEdit>
+ #include <QMouseEvent>
+ #include <QOpenGLWidget>
++#ifdef OS_ANDROID
++#include "TouchInput.hpp"
++#endif
+ 
+ namespace CppProject
+ {
+@@ -58,6 +61,9 @@ namespace CppProject
+ 
+ 		QHash<IntType, BoolType> mouseDown;
+ 		int mouseWheel = 0;
++#ifdef OS_ANDROID
++		TouchInput touch;
++#endif
+ 		QPoint mousePos, mouseLastPos, mouseLockPos, mouseLockWinPos;
+ 		BoolType mouseLocked = false, mouseUnlock = true;
+ 
+diff --git a/CppProject/Asset/Shader.cpp b/CppProject/Asset/Shader.cpp
+index 7bf6460..8c8968e 100644
+--- a/CppProject/Asset/Shader.cpp
++++ b/CppProject/Asset/Shader.cpp
+@@ -16,8 +16,12 @@
+ #undef __glext_h_
+ #include <qopenglext.h>
+ 
++#ifdef OS_ANDROID
++#define ENABLE_OPENGL_43 0
++#else
+ #define ENABLE_OPENGL_43 1
+ #endif
++#endif
+ 
+ namespace CppProject
+ {
+@@ -110,6 +114,9 @@ namespace CppProject
+ 		GraphicsApiHandler::glEnableLogger = true;
+ 		qInstallMessageHandler(oldHandler);
+ 
++		#ifdef OS_ANDROID
++		glslVersion = "300 es";
++#endif
+ 		DEBUG("GLSL version " + glslVersion);
+ 	#endif
+ 	}
+diff --git a/CppProject/Asset/Shader.hpp b/CppProject/Asset/Shader.hpp
+index 2e99dd3..5e5b618 100644
+--- a/CppProject/Asset/Shader.hpp
++++ b/CppProject/Asset/Shader.hpp
+@@ -6,8 +6,23 @@
+ 
+ #if API_OPENGL
+ #include <QOpenGLShaderProgram>
++#ifdef OS_ANDROID
++#include <QOpenGLFunctions>
++#ifndef GL_SHADER_STORAGE_BUFFER
++#define GL_SHADER_STORAGE_BUFFER 0x90D2
++#define GL_SHADER_STORAGE_BLOCK 0x92E6
++#endif
++// GL 4.3 nunca é usado no Android; só permite compilar
++struct QOpenGLFunctions_4_3_Core
++{
++	bool initializeOpenGLFunctions() { return false; }
++	GLuint glGetProgramResourceIndex(GLuint, GLenum, const char*) { return 0; }
++	void glShaderStorageBlockBinding(GLuint, GLuint, GLuint) {}
++};
++#else
+ #include <QOpenGLFunctions_4_3_Core>
+ #endif
++#endif
+ #include <QVector4D>
+ 
+ // Maximum allowed size of batch buffer in bytes
+diff --git a/CppProject/Asset/ShaderLoadOpenGL.cpp b/CppProject/Asset/ShaderLoadOpenGL.cpp
+index 9146898..404acdf 100644
+--- a/CppProject/Asset/ShaderLoadOpenGL.cpp
++++ b/CppProject/Asset/ShaderLoadOpenGL.cpp
+@@ -73,11 +73,19 @@ namespace CppProject
+ 					"{\n"
+ 					"\tfloat lod = 0.0;\n" +
+ 					setLod +
++#ifdef OS_ANDROID
++					"\tif (repeat) uv = mod(uv, vec2(1.0, 1.0));\n"
++					"\tuv = uvRect.xy + uv * uvRect.zw;\n"
++					"\tuv.y = 1.0 - uv.y;\n"
++					"\treturn texture(s, uv);\n"
++					"}\n\n";
++#else
+ 					"\tif (repeat) uv = mod(uv, vec2(1.0, 1.0));\n"
+ 					"\tuv = uvRect.xy + uv * uvRect.zw;\n"
+ 					"\tuv.y = 1.0 - uv.y;\n"
+ 					"\treturn textureLod(s, uv, lod);\n"
+ 					"}\n\n";
++#endif
+ 			}
+ 
+ 			// New keywords
+@@ -164,7 +172,11 @@ namespace CppProject
+ 
+ 		// Add defines
+ 		QString defines = "#version " + glslVersion + "\n";
++		#ifdef OS_ANDROID
++		defines += "precision highp float;\nprecision highp int;\n";
++#else
+ 		defines += "#extension GL_ARB_explicit_attrib_location : enable\n";
++#endif
+ 
+ 		// Add UvRect & TexRepeat uniform
+ 		if (numSamplers > 0)
+diff --git a/CppProject/Render/FrameBuffer.cpp b/CppProject/Render/FrameBuffer.cpp
+index d5e2032..c4ada2c 100644
+--- a/CppProject/Render/FrameBuffer.cpp
++++ b/CppProject/Render/FrameBuffer.cpp
+@@ -194,7 +194,13 @@ namespace CppProject
+ 
+ 		// Resize color and depth/stencil texture
+ 		GFX->glBindTexture(GL_TEXTURE_2D, glColorTexId);
+-		GFX->glTexImage2D(GL_TEXTURE_2D, 0, hdr ? GL_RGBA32F : GL_RGBA, size.width(), size.height(), 0, GL_RGBA, hdr ? GL_FLOAT : GL_UNSIGNED_BYTE, 0);
++		GFX->glTexImage2D(GL_TEXTURE_2D, 0, hdr ?
++#ifdef OS_ANDROID
++			GL_RGBA16F
++#else
++			GL_RGBA32F
++#endif
++			: GL_RGBA, size.width(), size.height(), 0, GL_RGBA, hdr ? GL_FLOAT : GL_UNSIGNED_BYTE, 0);
+ 		GFX->glBindTexture(GL_TEXTURE_2D, 0);
+ 		if (depthBuffer)
+ 		{
+diff --git a/CppProject/Render/GraphicsApiHandler.cpp b/CppProject/Render/GraphicsApiHandler.cpp
+index 1ddaba5..2da6ecd 100644
+--- a/CppProject/Render/GraphicsApiHandler.cpp
++++ b/CppProject/Render/GraphicsApiHandler.cpp
+@@ -377,7 +377,11 @@ namespace CppProject
+ 	{
+ 		handler = this;
+ 
++		#ifdef OS_ANDROID
++		QApplication::setAttribute(Qt::AA_UseOpenGLES);
++#else
+ 		QApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
++#endif
+ 		QApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+ 
+ 		// Enable OpenGL 4.3 Core
+@@ -386,6 +390,11 @@ namespace CppProject
+ 		format.setStencilBufferSize(8);
+ 		format.setVersion(4, 3);
+ 		format.setProfile(QSurfaceFormat::CoreProfile);
++	#ifdef OS_ANDROID
++		format.setRenderableType(QSurfaceFormat::OpenGLES);
++		format.setVersion(3, 0);
++		format.setProfile(QSurfaceFormat::NoProfile);
++	#endif
+ 	#if DEBUG_MODE
+ 		format.setOption(QSurfaceFormat::DebugContext);
+ 	#endif
+@@ -402,8 +411,12 @@ namespace CppProject
+ 		glVersion = NumStr(glContext->format().version().first) + "." + NumStr(glContext->format().version().second);
+ 		DEBUG("OpenGL version: " + glVersion);
+ 
++		#ifdef OS_ANDROID
++		initializeOpenGLFunctions();
++#else
+ 		if (!initializeOpenGLFunctions())
+ 			FATAL("Could not initialize OpenGL, version is " + glVersion);
++#endif
+ 
+ 		DEBUG("GL_RENDERER: " + QString((char*)glGetString(GL_RENDERER)));
+ 		DEBUG("GL_VENDOR: " + QString((char*)glGetString(GL_VENDOR)));
+diff --git a/CppProject/Render/GraphicsApiHandler.hpp b/CppProject/Render/GraphicsApiHandler.hpp
+index 37ec9f2..c1bafc9 100644
+--- a/CppProject/Render/GraphicsApiHandler.hpp
++++ b/CppProject/Render/GraphicsApiHandler.hpp
+@@ -8,7 +8,12 @@
+ #define GFX GraphicsApiHandler::handler
+ 
+ #if API_OPENGL
++#ifdef OS_ANDROID
++#include <QOpenGLExtraFunctions>
++using QOpenGLFunctions_3_1 = QOpenGLExtraFunctions;
++#else
+ #include <QOpenGLFunctions_3_1>
++#endif
+ #include <QOffscreenSurface>
+ 
+ #if DEBUG_MODE

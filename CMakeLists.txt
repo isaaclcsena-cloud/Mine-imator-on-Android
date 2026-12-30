@@ -1,0 +1,76 @@
+cmake_minimum_required(VERSION 3.22)
+project(Mine-imator LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT ANDROID)
+  message(FATAL_ERROR "Use o toolchain do NDK")
+endif()
+
+get_filename_component(REPO "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+set(SRC "${REPO}/CppProject")
+
+# CppGen roda no computador que compila (CI), não no celular
+set(CPPGEN "${REPO}/CppGen/Linux/CppGen")
+foreach(ARG "--assets-manifest" "--clean")
+  execute_process(COMMAND "${CPPGEN}" "${REPO}" "${REPO}/CppGen/gml.json" ${ARG}
+    WORKING_DIRECTORY "${REPO}/CppGen" COMMAND_ERROR_IS_FATAL ANY)
+endforeach()
+include("${SRC}/Generated/Assets.cmake")
+
+# Recursos embutidos: sprites e shaders (GmProject tem prioridade)
+set(XML "<RCC><qresource prefix=\"/\">")
+set(ALIASES)
+foreach(E IN LISTS CPPGEN_SPRITE_RESOURCE_ENTRIES CPPGEN_SHADER_RESOURCE_ENTRIES)
+  string(REPLACE "|" ";" P "${E}")
+  list(GET P 0 F)
+  list(GET P 1 A)
+  list(APPEND ALIASES "${A}")
+  string(APPEND XML "<file alias=\"${A}\">${REPO}/${F}</file>")
+endforeach()
+file(GLOB SHADERS "${SRC}/Asset/Shaders/*.?sh")
+foreach(F IN LISTS SHADERS)
+  get_filename_component(N "${F}" NAME)
+  if(NOT "Shaders/${N}" IN_LIST ALIASES)
+    string(APPEND XML "<file alias=\"Shaders/${N}\">${F}</file>")
+  endif()
+endforeach()
+file(WRITE "${CMAKE_BINARY_DIR}/index.qrc" "${XML}</qresource></RCC>")
+
+find_package(Qt5 5.15 REQUIRED COMPONENTS Core Widgets Gui Network AndroidExtras)
+find_package(OpenMP REQUIRED)
+qt5_add_resources(RES "${CMAKE_BINARY_DIR}/index.qrc")
+set(CMAKE_AUTOMOC ON)
+
+include(FetchContent)
+set(BUILD_SHARED_LIBS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+foreach(O BUILD_TOOLS BUILD_REGRESS BUILD_EXAMPLES BUILD_DOC ENABLE_BZIP2 ENABLE_LZMA ENABLE_ZSTD
+        ENABLE_OPENSSL ALSOFT_UTILS ALSOFT_EXAMPLES)
+  set(${O} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(LIBTYPE STATIC CACHE STRING "" FORCE)
+foreach(O FT_DISABLE_HARFBUZZ FT_DISABLE_PNG FT_DISABLE_BZIP2 FT_DISABLE_BROTLI)
+  set(${O} ON CACHE BOOL "" FORCE)
+endforeach()
+FetchContent_Declare(libzip GIT_REPOSITORY https://github.com/nih-at/libzip GIT_TAG v1.11.4)
+FetchContent_Declare(openal GIT_REPOSITORY https://github.com/kcat/openal-soft GIT_TAG 1.24.3)
+FetchContent_Declare(freetype GIT_REPOSITORY https://github.com/freetype/freetype GIT_TAG VER-2-13-3)
+FetchContent_MakeAvailable(libzip openal freetype)
+
+file(GLOB_RECURSE SOURCES "${SRC}/*.cpp")
+list(REMOVE_ITEM SOURCES "${SRC}/Library/MovieLib.cpp")
+
+add_library(${PROJECT_NAME} SHARED ${SOURCES} ${RES} MovieStub.cpp TouchInput.cpp)
+target_include_directories(${PROJECT_NAME} PRIVATE "${SRC}" "${SRC}/External/Sources" "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_options(${PROJECT_NAME} PRIVATE -include "${SRC}/Common.hpp")
+target_compile_definitions(${PROJECT_NAME} PRIVATE OS_UNIX OS_ANDROID DEBUG_MODE=0 RELEASE_MODE=1
+  "PROJECT_NAME=\"Mine-imator\"" "BUILD_FOLDER=QString()" "ASSETS_DIR=\"\"" "GM_SHADERS_DIR=\"\"")
+target_link_libraries(${PROJECT_NAME} PRIVATE Qt5::Widgets Qt5::Gui Qt5::Network Qt5::AndroidExtras
+  OpenMP::OpenMP_CXX zip OpenAL freetype z log GLESv3 EGL)
+
+# Dados do jogo dentro do APK
+set(PKG "${CMAKE_BINARY_DIR}/android-pkg")
+foreach(D Data Particles Schematics)
+  file(COPY "${REPO}/GmProject/datafiles/${D}" DESTINATION "${PKG}/assets" PATTERN "Libraries" EXCLUDE)
+endforeach()
+set_target_properties(${PROJECT_NAME} PROPERTIES ANDROID_PACKAGE_SOURCE_DIR "${PKG}")
